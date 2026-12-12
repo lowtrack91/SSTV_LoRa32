@@ -1,5 +1,10 @@
 # SSTV/FSK LoRa32 — переносимый проект
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![PlatformIO](https://img.shields.io/badge/PlatformIO-ESP32-orange.svg)](https://platformio.org/)
+[![Release](https://img.shields.io/github/v/release/lowtrack91/SSTV_LoRa32)](https://github.com/lowtrack91/SSTV_LoRa32/releases)
+[![GitHub stars](https://img.shields.io/github/stars/lowtrack91/SSTV_LoRa32)](https://github.com/lowtrack91/SSTV_LoRa32/stargazers)
+
 Прошивка для LilyGo LoRa32 T3 V1.6.1 (ESP32-PICO-D4, SX1278 433 МГц) с
 веб-управлением: SSTV-передача изображений (6 протоколов), тональная передача
 звука (WAV), тесты радио, OTA.
@@ -131,3 +136,5 @@ ESP32 работает **только в 2.4 ГГц**. Корпоративны�
 Передача на 433.5 МГц требует любительской лицензии (или сертифицированного
 маломощного устройства). Позывной в кадре APRS обязателен. Авторские записи
 передавайте только с разрешения правообладателя.
+
+Код распространяется по лицензии **MIT** — см. [`LICENSE`](LICENSE).
