@@ -13,7 +13,7 @@
 
 1. Прочитай `README.md` и `docs/01`…`docs/07` — там история и все находки.
 2. Собери проект: `python -m platformio run -d firmware` (должно быть `SUCCESS`,
-   flash ~84.2%). Если `pio` не в PATH — используй именно `python -m platformio`.
+   flash ~84.6%). Если `pio` не в PATH — используй именно `python -m platformio`.
 3. Проверь, что плата на месте: `python -m platformio device list` (обычно `COM5`,
    адаптер CH9102). Плата может быть не подключена — тогда только сборка.
 4. Не начинай менять код, пока не прочитал §4 (архитектура) и §10 (грабли).
@@ -198,6 +198,13 @@ python -m platformio run -d firmware -t size         # размеры
 при подключённом к `SSTV_LoRa32` ПК (`upload_port=192.168.4.1`,
 `upload_flags=--auth=sstv`).
 
+Удобнее — `tools/ota_flash.ps1`: сам запоминает домашнюю сеть, переключается на
+`SSTV_LoRa32`, выключает маяк (`/api/beacon?en=0`), прошивает, проверяет
+`/api/status` и возвращает домашнюю сеть (проверяя интернет). Флаги:
+`-VerifyOnly` (без прошивки), `-KeepBoardNetwork`, `-SkipBeaconOff`,
+`-HomeSsid "Имя"`. Скрипт сохранён в UTF-8 **с BOM** — без BOM PowerShell 5.1
+ломает кириллицу в строках.
+
 **HTTP-OTA**: `POST /api/ota` multipart-полем `file` с `firmware.bin`; плата
 пишет во второй раздел и перезагружается (соединение рвётся — это нормально).
 
@@ -225,6 +232,7 @@ python -m platformio run -d firmware -t size         # размеры
 | `tools/rx_beacon.py` | сборка картинки из кадров `!IMG` (`--selftest`) |
 | `tools/make_beacon_jpg.py` | готовит JPEG 160×120 q60 для цифры (нужен Pillow) |
 | `tools/flash_loop.py` | повторные попытки заливки в загрузчик |
+| `tools/ota_flash.ps1` | OTA через точку платы: переключение Wi-Fi, прошивка, возврат домашней сети (`-VerifyOnly` — без прошивки) |
 | `tools/serial_probe.ps1` | чтение Serial без DTR/RTS, отправка команд |
 | `tools/beacon_test_session.py`, `robot_test_session.py`, `ota_verify_session.py` | сквозные проверки через AP (ПК должен быть на точке платы) |
 
@@ -238,7 +246,7 @@ tools\.venv-audio\Scripts\python.exe tools\rx_test.py --port COM5 --mode r36 --s
 
 ## 9. Состояние на момент передачи
 
-- Прошивка собирается, flash **84.5 %** (1 108 077 / 1 310 720 Б), RAM 30.6 %.
+- Прошивка собирается, flash **84.6 %** (1 108 497 / 1 310 720 Б), RAM 30.6 %.
   Места на новые фичи мало — экономить.
 - На плате залита сборка с фиксами Robot и тайминга; настройки: маяк **выключен**,
   `proto=0` (Martin 1), `quiet=0`.
@@ -316,8 +324,14 @@ tools\.venv-audio\Scripts\python.exe tools\rx_test.py --port COM5 --mode r36 --s
   и при выключенном маяке. В статусе показывается метка сборки `fw`.
 - **OLED**: отдельная задача на core 0 (тайминг SSTV не страдает) показывает
   при передаче тип, имя файла, полосу прогресса и проценты; в покое — IP/STA.
-- Обновлены `prebuilt/*.bin` (сейчас 1 113 824 Б) и документация, веб-страница
-  отдаётся с `Cache-Control: no-store` (чтобы после OTA не оставался старый UI).
+- Обновлены `prebuilt/*.bin` (сейчас 1 114 240 Б) и документация, веб-страница
+  отдаётся с `Cache-Control: no-store` и `charset=utf-8` (чтобы после OTA не
+  оставался старый UI и корректно читалась кириллица).
+- **Прошивка по Wi-Fi проверена на живой плате**: `tools/ota_flash.ps1`
+  переключил ПК на `SSTV_LoRa32`, выключил маяк, залил env `ota` (Result: OK),
+  дождался ребута и вернул домашнюю сеть. После OTA: `[BCN] load: en=0 auto=0`,
+  `/api/status` отдаёт `fw=Dec 12 2026 15:51:08`, `beacon auto=0`; `-VerifyOnly`
+  подтвердил наличие `b_auto`/«Интервал»/«Запускать при включении» в UI.
 
 ## 12. Бэклог (по приоритету)
 
@@ -328,7 +342,7 @@ tools\.venv-audio\Scripts\python.exe tools\rx_test.py --port COM5 --mode r36 --s
 4. Звуковой режим «по-настоящему»: сигма-дельта поток через FSK (исследование).
 5. Robot 72 на реальном цветном фото, Scottie 2.
 6. Экономия flash: вынести HTML в SPIFFS/файл, включить `-Os`, убрать лишние
-   строки лога — до 84.2 % запас 206 КБ.
+   строки лога — сейчас 84.6 %, запас ~202 КБ.
 7. Меню на OLED/кнопках (кнопки 32/33/35 не задействованы).
 8. Частота/мощность отдельно для маяка.
 

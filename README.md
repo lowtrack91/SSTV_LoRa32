@@ -15,8 +15,8 @@ MMSSTV, Robot 36 — принят, цветное фото с SD — приня�
 ```
 firmware/            проект PlatformIO (src/main.cpp, src/aprs_ax25.h)
 prebuilt/            готовые firmware.bin / bootloader.bin / partitions.bin
-tools/               flash_loop.py, serial_probe.ps1, make_test_wav.py, verify_math.py,
-                     verify_fit.py, make_beacon_jpg.py, rx_beacon.py,
+tools/               flash_loop.py, serial_probe.ps1, ota_flash.ps1, make_test_wav.py,
+                     verify_math.py, verify_fit.py, make_beacon_jpg.py, rx_beacon.py,
                      audio_capture.py, probe_audio_inputs.py, sstv_codec.py, rx_test.py
 docs/                01–08: диагностика, радиослой, интеграция APRS, запуск, SSTV, звук, маяк, handoff
 media/ode_to_joy.wav тестовая мелодия (общественное достояние),
@@ -34,10 +34,18 @@ media/ode_to_joy.wav тестовая мелодия (общественное �
    нажать **RST**, держать IO0, запустить
    `python tools\flash_loop.py COM6 900 460800`, дождаться `FLASH_OK`,
    отпустить IO0 и нажать RST.
-5. Дальше — по Wi-Fi: подключиться к точке `SSTV_LoRa32` (пароль `12345678`),
-   открыть http://192.168.4.1 → «Обновление прошивки» → выбрать
-   `prebuilt/firmware.bin` (или свежесобранный
-   `firmware/.pio/build/ttgo-lora32-v1/firmware.bin`).
+5. Дальше — по Wi-Fi. Либо вручную: подключиться к точке `SSTV_LoRa32`
+   (пароль `12345678`), открыть http://192.168.4.1 → «Обновление прошивки» →
+   выбрать `prebuilt/firmware.bin` (или свежесобранный
+   `firmware/.pio/build/ttgo-lora32-v1/firmware.bin`). Либо одной командой:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File tools\ota_flash.ps1
+   ```
+
+   Скрипт сам переключит Wi-Fi на плату, выключит маяк, прошьёт OTA и вернёт
+   домашнюю сеть с интернетом. `-VerifyOnly` — только проверить плату и UI
+   без прошивки.
 
 ## 3. Веб-интерфейс (192.168.4.1)
 

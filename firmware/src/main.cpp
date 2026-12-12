@@ -1777,7 +1777,7 @@ static void otaBegin() {
 }
 
 static void webBegin() {  server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) {
-    AsyncWebServerResponse* resp = r->beginResponse_P(200, "text/html", INDEX_HTML);
+    AsyncWebServerResponse* resp = r->beginResponse_P(200, "text/html; charset=utf-8", INDEX_HTML);
     resp->addHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     r->send(resp);
   });
