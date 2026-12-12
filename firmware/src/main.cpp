@@ -1143,7 +1143,9 @@ static void apStop() {
 
 static void apStart() {
   if (apRunning) return;
-  WiFi.mode(WIFI_AP);
+  // Не сбрасываем STA-подключение к домашнему роутеру: при AP_STA оно должно
+  // пережить «тихую» передачу (иначе IP в домашней сети теряется после TX).
+  WiFi.mode(cfgStaSsid.length() ? WIFI_AP_STA : WIFI_AP);
   WiFi.softAP(AP_SSID, AP_PASS);
   WiFi.setSleep(false);
   apRunning = true;
@@ -1162,6 +1164,7 @@ enum JobId : uint8_t {
 };
 
 static volatile uint8_t pendingJob = JOB_NONE;
+static volatile uint8_t currentJob = JOB_NONE;   // что выполняется прямо сейчас
 static uint32_t pendingJobAt = 0;
 static volatile bool jobBusy = false;
 static volatile uint32_t bootAt = 0;
@@ -1218,8 +1221,10 @@ static void beaconToggle() {
 
 // Ставит в очередь следующее изображение маяка.
 static void beaconTick() {
-  if (!beaconOn || jobBusy || pendingJob != JOB_NONE) return;
-  if (bcnCount() == 0) return;
+  if (jobBusy || pendingJob != JOB_NONE) return;
+  // «Передать сейчас» должно работать и при выключенном маяке.
+  if (!beaconOn && !bcnNow) return;
+  if (bcnCount() == 0) { bcnNow = false; return; }
   if (!bcnNow && (int32_t)(millis() - bcnNextAt) < 0) return;
   bcnNow = false;
   const String name = bcnName(bcnIdx);
@@ -1382,7 +1387,7 @@ select{width:100%;padding:8px;border-radius:8px;border:1px solid #2b3542;backgro
       <button class="pri" onclick="cmd('lowpll')">PLL 5–500 Гц</button>
       <button class="pri" onclick="cmd('bitratetones')">Тоны по bitrate</button>
       <button class="pri" onclick="cmd('stairs')">Лестница 1500–2300</button>
-      <button class="danger" onclick="cmd('martin')">SSTV Martin 1</button>
+      <button class="danger" onclick="cmd('martin')">SSTV (текущий протокол)</button>
       <button class="pri" onclick="cmd('melody')">Мелодия</button>
       <button class="pri" onclick="cmd('wav')">WAV с SD</button>
       <button class="pri" onclick="cmd('afsk')">AFSK 1200</button>
@@ -1631,7 +1636,7 @@ static String statusJson() {
   j += ",\"ap\":" + String(apRunning ? 1 : 0);
   j += ",\"beacon\":" + String(beaconOn ? 1 : 0);
   j += ",\"busy\":" + String(jobBusy ? 1 : 0);
-  j += ",\"job\":\"" + String(jobName(pendingJob)) + "\"";
+  j += ",\"job\":\"" + String(jobName(jobBusy ? currentJob : pendingJob)) + "\"";
   j += ",\"tx\":{\"a\":" + String(txActive ? 1 : 0) +
        ",\"p\":" + String((unsigned)txPercent) +
        ",\"l\":" + String((unsigned long)txLine) +
@@ -1932,9 +1937,16 @@ static void drawScreen() {
 
   String l2 = "heap ";
   l2 += String((unsigned)ESP.getFreeHeap());
+  if (cfgStaSsid.length()) l2 += staOk ? "  STA:ok" : "  STA:--";
   u8g2.drawStr(0, 33, l2.c_str());
 
-  u8g2.drawStr(0, 44, "192.168.4.1  SSTV_LoRa32");
+  if (staOk) {
+    String ip = WiFi.localIP().toString();
+    ip += "  (STA)";
+    u8g2.drawStr(0, 44, ip.c_str());
+  } else {
+    u8g2.drawStr(0, 44, "192.168.4.1  SSTV_LoRa32");
+  }
 
   String st = "> ";
   st += beaconOn ? String("beacon ON") : statusLine;
@@ -2024,7 +2036,9 @@ void loop() {
   if (pendingJob != JOB_NONE && millis() - pendingJobAt > 120) {
     const uint8_t job = pendingJob;
     pendingJob = JOB_NONE;
+    currentJob = job;
     runJob(job);
+    currentJob = JOB_NONE;
     if (bcnActive) { bcnActive = false; bcnSchedule(); }
     drawScreen();
   }
@@ -2035,6 +2049,12 @@ void loop() {
   if (millis() - lastDraw > 1000) {
     lastDraw = millis();
     lastOpmode = rfRead(0x01);
+    const bool staNow = (WiFi.status() == WL_CONNECTED);
+    if (staNow != staOk) {
+      staOk = staNow;
+      if (staOk) logLine("[NET] STA connected, ip=%s", WiFi.localIP().toString().c_str());
+      else if (cfgStaSsid.length()) logLine("[NET] STA connection lost");
+    }
     drawScreen();
   }
   delay(5);
