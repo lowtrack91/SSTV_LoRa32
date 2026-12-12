@@ -392,11 +392,12 @@ static const SstvMode kModes[] = {
 static const uint8_t kModeCount = sizeof(kModes) / sizeof(kModes[0]);
 static uint8_t cfgProto = 0;                 // индекс в kModes
 
-static uint16_t sstvRgb[160 * 120];          // RGB565
+static uint16_t sstvRgb[160 * 120];          // RGB565 (вписанное изображение)
 static bool     imgValid = false;
+static bool     imgFromFile = false;          // картинка загружена из JPEG (иначе тестовая)
 static uint16_t imgW = 160;
 static uint16_t imgH = 120;
-static int      cropX = 0, cropY = 0;
+static uint16_t decW = 160, decH = 120;      // размер JPEG после масштаба TJpg
 static String   txFileName = "";
 static String   txWavName  = "";   // выбранный WAV (пусто — первый на SD)
 static int      fitW = 320, fitH = 256, fitX = 0, fitY = 0;
@@ -409,17 +410,47 @@ static volatile bool     txActive = false;
 static volatile uint8_t  txPercent = 0;
 static volatile uint32_t txLine = 0;      // для звука — сэмплы, для SSTV — строки
 static volatile uint32_t txLines = 0;
-static volatile uint8_t  txKind = 0;      // 0 — SSTV (строки), 1 — звук (сэмплы)
+static volatile uint8_t  txKind = 0;      // 0 — SSTV (строки), 1 — звук (сэмплы), 2 — цифра (кадры)
 static volatile uint16_t txRate = 4000;   // частота дискретизации звука, Гц
 
-// Колбэк TJpg_Decoder: пиксели RGB565 -> sstvRgb (с кропом).
+// Подписи для OLED: тип передачи и короткое имя файла.
+static char txLabel[32] = "";
+static char txFileShort[40] = "";
+
+static void setTxFileLabel(const String& path) {
+  const int slash = path.lastIndexOf('/');
+  String name = (slash >= 0) ? path.substring((unsigned)slash + 1) : path;
+  if (!name.length()) name = "built-in";
+  strncpy(txFileShort, name.c_str(), sizeof(txFileShort) - 1);
+  txFileShort[sizeof(txFileShort) - 1] = 0;
+  for (char* p = txFileShort; *p; ++p) {
+    if ((uint8_t)*p < 0x20 || (uint8_t)*p >= 0x7F) *p = '_';
+  }
+}
+
+// Колбэк TJpg_Decoder: пиксели RGB565 -> sstvRgb. Изображение вписывается
+// целиком в 160x120 (по пропорциям), без центрального кропа: каждый исходный
+// пиксель заполняет свой диапазон целевых (nearest-neighbor при уменьшении).
 static bool jpegOutput(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
   for (uint16_t j = 0; j < h; ++j) {
+    const int sy = y + j;
+    if (sy < 0 || sy >= (int)decH) continue;
+    int py0 = (int)((uint32_t)sy * imgH / decH);
+    int py1 = (int)((uint32_t)(sy + 1) * imgH / decH);
+    if (py1 <= py0) py1 = py0 + 1;
+    if (py1 > (int)imgH) py1 = (int)imgH;
     for (uint16_t i = 0; i < w; ++i) {
-      const int px = x + i - cropX;
-      const int py = y + j - cropY;
-      if (px < 0 || py < 0 || px >= (int)imgW || py >= (int)imgH) continue;
-      sstvRgb[py * imgW + px] = bitmap[j * w + i];
+      const int sx = x + i;
+      if (sx < 0 || sx >= (int)decW) continue;
+      int px0 = (int)((uint32_t)sx * imgW / decW);
+      int px1 = (int)((uint32_t)(sx + 1) * imgW / decW);
+      if (px1 <= px0) px1 = px0 + 1;
+      if (px1 > (int)imgW) px1 = (int)imgW;
+      const uint16_t p = bitmap[j * w + i];
+      for (int py = py0; py < py1; ++py) {
+        uint16_t* row = sstvRgb + (uint32_t)py * imgW;
+        for (int px = px0; px < px1; ++px) row[px] = p;
+      }
     }
   }
   return true;
@@ -446,18 +477,32 @@ static bool loadJpegImage(const char* path, uint8_t scale) {
   const uint16_t sw = (uint16_t)(w / scale);
   const uint16_t sh = (uint16_t)(h / scale);
   if (sw == 0 || sh == 0) return false;
-  // Если после масштабирования картинка больше буфера — берём центральный кроп.
-  cropX = (sw > 160) ? (int)(sw - 160) / 2 : 0;
-  cropY = (sh > 120) ? (int)(sh - 120) / 2 : 0;
-  imgW = (sw > 160) ? 160 : sw;
-  imgH = (sh > 120) ? 120 : sh;
-  logLine("[JPEG] %ux%u -> %ux%u, crop %d,%d", w, h, imgW, imgH, cropX, cropY);
+  // Вписываем картинку целиком в 160x120 с сохранением пропорций.
+  // Раньше брался центральный кроп 160x120 — на фото обрезались края.
+  uint32_t tw = 160;
+  uint32_t th = (uint32_t)sh * 160u / sw;
+  if (th > 120u) {
+    th = 120u;
+    tw = (uint32_t)sw * 120u / sh;
+  }
+  if (tw < 1) tw = 1;
+  if (th < 1) th = 1;
+  imgW = (uint16_t)tw;
+  imgH = (uint16_t)th;
+  decW = sw;
+  decH = sh;
+  logLine("[JPEG] %ux%u /%u -> %ux%u fit (decode %ux%u)", w, h, (unsigned)scale,
+          imgW, imgH, decW, decH);
+  imgValid = false;
   memset(sstvRgb, 0, sizeof(sstvRgb));
   TJpgDec.setJpgScale(scale);
   TJpgDec.setSwapBytes(false);
   TJpgDec.setCallback(jpegOutput);
   const JRESULT rc = TJpgDec.drawSdJpg(0, 0, path);
-  if (rc == JDR_OK) imgValid = true;
+  if (rc == JDR_OK) {
+    imgValid = true;
+    imgFromFile = true;
+  }
   return rc == JDR_OK;
 }
 
@@ -581,6 +626,7 @@ static void makeTestImage() {
   imgW = 160;
   imgH = 120;
   imgValid = true;
+  imgFromFile = false;
   // Верх — восемь цветных полос, низ — градиент серого.
   static const uint16_t bars[8] = {
     0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000
@@ -662,6 +708,8 @@ static void doSstvMode() {
   prepareFit();
   logLine("[SSTV] %s (VIS %u), image %ux%u -> %dx%d, lines %u",
           m.name, (unsigned)m.vis, imgW, imgH, fitW, fitH, (unsigned)m.lines);
+  snprintf(txLabel, sizeof(txLabel), "SSTV %s", m.name);
+  setTxFileLabel(imgFromFile ? txFileName : String("test pattern"));
   sstvStart();
   sstvVis(m.vis);
   txActive = true;
@@ -786,6 +834,10 @@ static void doAudioMelody() {
   uint32_t totalSamples = 0;
   for (uint8_t n = 0; n < count; ++n) totalSamples += (uint32_t)tune[n].ms * 8u;
   logLine("[AUD] melody, %u notes", (unsigned)count);
+  strncpy(txLabel, "Melody", sizeof(txLabel));
+  txLabel[sizeof(txLabel) - 1] = 0;
+  strncpy(txFileShort, "built-in", sizeof(txFileShort));
+  txFileShort[sizeof(txFileShort) - 1] = 0;
   sstvStart();
   txActive = true;
   txKind = 1;
@@ -929,6 +981,8 @@ static void doAudioWav() {
   logLine("[AUD] loaded %u samples (%.1f s), peak=%u (normalized)",
           (unsigned)n, n / (float)kPlayRate, (unsigned)peak);
 
+  snprintf(txLabel, sizeof(txLabel), "WAV %u Hz", (unsigned)rate);
+  setTxFileLabel(path);
   sstvStart();
   txActive = true;
   txKind = 1;
@@ -1050,6 +1104,8 @@ static void doImageTx(bool g3ruh) {
   logLine("[IMG] %s, %u B -> %u frames, %s", path.c_str(), (unsigned)sz,
           (unsigned)total, g3ruh ? "G3RUH 9600" : "AFSK 1200");
 
+  snprintf(txLabel, sizeof(txLabel), g3ruh ? "DIGI G3RUH 9600" : "DIGI AFSK 1200");
+  setTxFileLabel(path);
   modemBegin();
   txActive = true;
   txKind = 2;
@@ -1170,6 +1226,7 @@ static volatile bool jobBusy = false;
 static volatile uint32_t bootAt = 0;
 
 static bool     beaconOn = false;
+static bool     bcnAuto   = false;             // запускать маяк после включения питания
 static uint16_t bcnMin   = 10;              // минут между трансляциями
 static uint8_t  bcnMode  = 0;
 static String   bcnList;                    // "/a.jpg|/b.jpg" — выбранные файлы
@@ -1356,6 +1413,7 @@ select{width:100%;padding:8px;border-radius:8px;border:1px solid #2b3542;backgro
 <main>
   <section class="card"><h2>Состояние</h2>
     <table>
+      <tr><td>Прошивка</td><td id="s_fw">—</td></tr>
       <tr><td>SX1278</td><td id="s_chip">—</td></tr>
       <tr><td>SD</td><td id="s_sd">—</td></tr>
       <tr><td>Heap / max block</td><td id="s_heap">—</td></tr>
@@ -1419,8 +1477,13 @@ select{width:100%;padding:8px;border-radius:8px;border:1px solid #2b3542;backgro
 
   <section class="card"><h2>Маяк</h2>
     <div class="row" style="margin-bottom:8px">
-      <label style="margin:0"><input id="b_en" type="checkbox"> Включён</label>
+      <label style="margin:0"><input id="b_en" type="checkbox"> Включён сейчас</label>
+      <label style="margin:0"><input id="b_auto" type="checkbox"> Запускать при включении питания</label>
       <span id="b_status" class="pill">—</span>
+    </div>
+    <div style="color:var(--dim);font-size:12px;margin:-4px 0 8px">
+      «Включён сейчас» — трансляция идёт сразу; «Запускать при включении» — маяк
+      сам поднимется после подачи питания.
     </div>
     <label>Интервал между трансляциями</label>
     <select id="b_min">
@@ -1469,6 +1532,7 @@ async function poll(){
     const s = await json('/api/status');
     $('conn').textContent = 'online'; $('conn').className='pill ok';
     $('busy').textContent = s.busy ? 'busy: '+s.job : 'idle';
+    $('s_fw').textContent = s.fw;
     $('s_chip').textContent = '0x'+s.chip.toString(16).toUpperCase()+(s.modem?' · ready':' · no answer');
     $('s_sd').textContent = s.sd ? (s.sdmb+' MB, свободно '+s.sdfree+' MB') : 'нет';
     $('s_heap').textContent = s.heap+' / '+s.maxblk;
@@ -1504,10 +1568,11 @@ async function poll(){
     }
     sel.value = s.proto;
     if (document.activeElement !== $('f_freq')) $('f_freq').value = s.freq;
-    const b = s.bcn || {en:0,min:10,mode:0,next:0,name:'',list:[],count:0};
+    const b = s.bcn || {en:0,auto:0,min:10,mode:0,next:0,name:'',list:[],count:0};
     window.bcnSel = b.list || [];
     if (!window.bcnDirty) {
       $('b_en').checked = !!b.en;
+      $('b_auto').checked = !!b.auto;
       $('b_min').value = String(b.min);
       $('b_mode').value = String(b.mode);
     }
@@ -1549,7 +1614,7 @@ function renderBcnList(selected){
 }
 async function saveBcn(){
   const sel = [].map.call(document.querySelectorAll('#b_list input:checked'), function(cb){ return cb.dataset.name; });
-  const q = new URLSearchParams({en:$('b_en').checked?1:0, min:$('b_min').value, mode:$('b_mode').value, list:sel.join('|')});
+  const q = new URLSearchParams({en:$('b_en').checked?1:0, auto:$('b_auto').checked?1:0, min:$('b_min').value, mode:$('b_mode').value, list:sel.join('|')});
   try{ await fetch('/api/beacon?'+q.toString(),{cache:'no-store'}); }catch(e){}
   window.bcnDirty = false;
   poll();
@@ -1611,10 +1676,15 @@ async function save(){
   try{ await fetch('/api/settings?'+q.toString(),{cache:'no-store'}); }catch(e){}
   poll();
 }
-['b_en','b_min','b_mode'].forEach(function(id){
+['b_en','b_min','b_mode','b_auto'].forEach(function(id){
   const el = $(id);
   if (el) el.addEventListener('change', function(){ window.bcnDirty = true; });
 });
+const autoEl = $('b_auto'), enEl = $('b_en');
+if (autoEl && enEl) {
+  autoEl.addEventListener('change', function(){ if (this.checked) enEl.checked = true; });
+  enEl.addEventListener('change', function(){ if (!this.checked) autoEl.checked = false; });
+}
 poll(); refreshFiles(); setInterval(poll, 2000);
 </script></body></html>)HTML";
 
@@ -1658,6 +1728,7 @@ static String statusJson() {
   }
   j += "]";
   j += ",\"bcn\":{\"en\":" + String(beaconOn ? 1 : 0) +
+       ",\"auto\":" + String(bcnAuto ? 1 : 0) +
        ",\"min\":" + String((unsigned)bcnMin) +
        ",\"mode\":" + String((unsigned)bcnMode) +
        ",\"idx\":" + String((unsigned)bcnIdx) +
@@ -1703,7 +1774,9 @@ static void otaBegin() {
 }
 
 static void webBegin() {  server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) {
-    r->send_P(200, "text/html", INDEX_HTML);
+    AsyncWebServerResponse* resp = r->beginResponse_P(200, "text/html", INDEX_HTML);
+    resp->addHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    r->send(resp);
   });
 
   server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest* r) {
@@ -1784,15 +1857,17 @@ static void webBegin() {  server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) 
       if (v >= 0 && v <= 2) bcnMode = (uint8_t)v;
     }
     if (r->hasParam("list")) bcnList = r->getParam("list")->value();
+    if (r->hasParam("auto")) bcnAuto = (r->getParam("auto")->value() == "1");
     prefs.putBool("bcnEn", beaconOn);
+    prefs.putBool("bcnAuto", bcnAuto);
     prefs.putUShort("bcnMin", bcnMin);
     prefs.putUChar("bcnMode", bcnMode);
     prefs.putString("bcnList", bcnList);
     bcnIdx = 0;
     bcnSchedule();
     if (r->hasParam("now")) bcnNow = true;
-    logLine("[BCN] en=%d min=%u mode=%u files=%u", (int)beaconOn, (unsigned)bcnMin,
-            (unsigned)bcnMode, (unsigned)bcnCount());
+    logLine("[BCN] en=%d auto=%d min=%u mode=%u files=%u", (int)beaconOn,
+            (int)bcnAuto, (unsigned)bcnMin, (unsigned)bcnMode, (unsigned)bcnCount());
     r->send(200, "application/json", "{\"ok\":true}");
   });
 
@@ -1929,29 +2004,64 @@ static void drawScreen() {
   u8g2.drawStr(0, 9, "SSTV/FSK LoRa32");
   u8g2.drawHLine(0, 11, 128);
 
-  String l1 = "0x";
-  l1 += String(chipVersion, HEX);
-  l1 += apRunning ? "  AP:on" : "  AP:off";
-  l1 += sdReady ? "  SD:ok" : "  SD:--";
-  u8g2.drawStr(0, 22, l1.c_str());
-
-  String l2 = "heap ";
-  l2 += String((unsigned)ESP.getFreeHeap());
-  if (cfgStaSsid.length()) l2 += staOk ? "  STA:ok" : "  STA:--";
-  u8g2.drawStr(0, 33, l2.c_str());
-
-  if (staOk) {
-    String ip = WiFi.localIP().toString();
-    ip += "  (STA)";
-    u8g2.drawStr(0, 44, ip.c_str());
+  if (txActive) {
+    // Экран передачи: тип, имя файла, полоса и проценты.
+    u8g2.drawStr(0, 22, txLabel[0] ? txLabel : "TX");
+    u8g2.drawStr(0, 33, txFileShort[0] ? txFileShort : "-");
+    u8g2.drawFrame(0, 36, 128, 10);
+    const int w = (int)((uint32_t)txPercent * 126u / 100u);
+    if (w > 0) u8g2.drawBox(1, 37, (uint8_t)w, 8);
+    char b[40];
+    if (txKind == 1) {
+      const uint32_t r = txRate ? txRate : 1;
+      const uint32_t c10 = (uint32_t)((uint64_t)txLine * 10u / r);
+      const uint32_t t10 = (uint32_t)((uint64_t)txLines * 10u / r);
+      snprintf(b, sizeof(b), "%u%%  %lu.%lu/%lu.%lu s", (unsigned)txPercent,
+               (unsigned long)(c10 / 10), (unsigned long)(c10 % 10),
+               (unsigned long)(t10 / 10), (unsigned long)(t10 % 10));
+    } else if (txKind == 2) {
+      snprintf(b, sizeof(b), "%u%%  %lu/%lu frames", (unsigned)txPercent,
+               (unsigned long)txLine, (unsigned long)txLines);
+    } else {
+      snprintf(b, sizeof(b), "%u%%  %lu/%lu lines", (unsigned)txPercent,
+               (unsigned long)txLine, (unsigned long)txLines);
+    }
+    u8g2.drawStr(0, 59, b);
   } else {
-    u8g2.drawStr(0, 44, "192.168.4.1  SSTV_LoRa32");
-  }
+    String l1 = "0x";
+    l1 += String(chipVersion, HEX);
+    l1 += apRunning ? "  AP:on" : "  AP:off";
+    l1 += sdReady ? "  SD:ok" : "  SD:--";
+    u8g2.drawStr(0, 22, l1.c_str());
 
-  String st = "> ";
-  st += beaconOn ? String("beacon ON") : statusLine;
-  u8g2.drawStr(0, 58, st.c_str());
+    String l2 = "heap ";
+    l2 += String((unsigned)ESP.getFreeHeap());
+    if (cfgStaSsid.length()) l2 += staOk ? "  STA:ok" : "  STA:--";
+    u8g2.drawStr(0, 33, l2.c_str());
+
+    if (staOk) {
+      String ip = WiFi.localIP().toString();
+      ip += "  (STA)";
+      u8g2.drawStr(0, 44, ip.c_str());
+    } else {
+      u8g2.drawStr(0, 44, "AP 192.168.4.1");
+    }
+
+    String st = "> ";
+    st += beaconOn ? String("beacon ON") : statusLine;
+    u8g2.drawStr(0, 58, st.c_str());
+  }
   u8g2.sendBuffer();
+}
+
+// OLED обновляется отдельной задачей на core 0: передачи блокируют loop(),
+// поэтому рисовать прогресс из основного цикла невозможно. I2C-обновление
+// (~20 мс) не влияет на тайминг SSTV, который считается на core 1.
+static void oledTask(void*) {
+  for (;;) {
+    drawScreen();
+    vTaskDelay(pdMS_TO_TICKS(txActive ? 400 : 1000));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1980,14 +2090,17 @@ void setup() {
   cfgStaPass = prefs.getString("pass", "");
   if (cfgProto >= kModeCount) cfgProto = 0;
   beaconOn = prefs.getBool("bcnEn", false);
+  bcnAuto  = prefs.getBool("bcnAuto", false);
+  // Автозапуск: маяк поднимается после подачи питания только если это разрешено.
+  beaconOn = beaconOn && bcnAuto;
   bcnMin   = prefs.getUShort("bcnMin", 10);
   bcnMode  = prefs.getUChar("bcnMode", 0);
   bcnList  = prefs.getString("bcnList", "");
   if (bcnMin < 1 || bcnMin > 1440) bcnMin = 10;
   if (bcnMode > 2) bcnMode = 0;
   if (beaconOn) bcnSchedule();
-  logLine("[BCN] load: en=%d min=%u mode=%u files=%u", (int)beaconOn,
-          (unsigned)bcnMin, (unsigned)bcnMode, (unsigned)bcnCount());
+  logLine("[BCN] load: en=%d auto=%d min=%u mode=%u files=%u", (int)beaconOn,
+          (int)bcnAuto, (unsigned)bcnMin, (unsigned)bcnMode, (unsigned)bcnCount());
 
   rfHardwareReset();
   rfBusBegin();
@@ -2022,6 +2135,7 @@ void setup() {
 
   statusLine = ok ? "ready" : "SELF-TEST FAIL";
   drawScreen();
+  xTaskCreatePinnedToCore(oledTask, "oled", 6144, nullptr, 1, nullptr, 0);
   Serial.println("[BOOT] ready");
 }
 
@@ -2040,7 +2154,6 @@ void loop() {
     runJob(job);
     currentJob = JOB_NONE;
     if (bcnActive) { bcnActive = false; bcnSchedule(); }
-    drawScreen();
   }
 
   beaconTick();
@@ -2055,7 +2168,6 @@ void loop() {
       if (staOk) logLine("[NET] STA connected, ip=%s", WiFi.localIP().toString().c_str());
       else if (cfgStaSsid.length()) logLine("[NET] STA connection lost");
     }
-    drawScreen();
   }
   delay(5);
 }
