@@ -1420,6 +1420,7 @@ select{width:100%;padding:8px;border-radius:8px;border:1px solid #2b3542;backgro
       <tr><td>Uptime</td><td id="s_up">—</td></tr>
       <tr><td>Режим (RegOpMode)</td><td id="s_opmode">—</td></tr>
       <tr><td>AP</td><td id="s_ap">—</td></tr>
+      <tr><td>IP в домашней сети</td><td id="s_staip">—</td></tr>
       <tr><td>Маяк</td><td id="s_bcn">—</td></tr>
     </table>
   </section>
@@ -1464,7 +1465,7 @@ select{width:100%;padding:8px;border-radius:8px;border:1px solid #2b3542;backgro
     <label>Wi-Fi роутер (SSID, необязательно)</label>
     <input id="f_ssid" type="text" spellcheck="false">
     <label>Пароль роутера</label>
-    <input id="f_pass" type="password">
+    <input id="f_pass" type="password" placeholder="оставьте пустым, чтобы не менять">
     <label>Заголовок AX.25</label>
     <input id="f_hdr" type="text" spellcheck="false">
     <label>Текст в кадре</label>
@@ -1539,6 +1540,7 @@ async function poll(){
     $('s_up').textContent = s.up+' с';
     $('s_opmode').textContent = '0x'+s.opmode.toString(16).toUpperCase();
     $('s_ap').textContent = s.ap ? 'on' : 'off (TX)';
+    $('s_staip').textContent = s.sta ? (s.staIp + '  (' + s.ssid + ')') : '—';
     $('s_bcn').textContent = s.beacon ? 'on' : 'off';
     const tx = s.tx || {a:0,p:0,l:0,n:0,k:0,r:4000};
     $('bar').style.width = (tx.a ? tx.p : 0) + '%';
@@ -1558,6 +1560,7 @@ async function poll(){
     $('log').textContent = (s.log||[]).join('\n') || '—';
     if (document.activeElement !== $('f_hdr')) $('f_hdr').value = s.hdr;
     if (document.activeElement !== $('f_txt')) $('f_txt').value = s.text;
+    if (document.activeElement !== $('f_ssid')) $('f_ssid').value = s.ssid || '';
     $('f_quiet').checked = !!s.quiet;
     const sel = $('f_proto');
     if (sel.options.length !== (s.protoNames||[]).length) {
@@ -1821,8 +1824,16 @@ static void webBegin() {  server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) 
     if (r->hasParam("hdr")) cfgHeader = r->getParam("hdr")->value();
     if (r->hasParam("text")) cfgText = r->getParam("text")->value();
     if (r->hasParam("quiet")) cfgQuietTx = (r->getParam("quiet")->value() == "1");
-    if (r->hasParam("ssid")) cfgStaSsid = r->getParam("ssid")->value();
-    if (r->hasParam("pass")) cfgStaPass = r->getParam("pass")->value();
+    bool netChanged = false;
+    if (r->hasParam("ssid")) {
+      const String v = r->getParam("ssid")->value();
+      if (v != cfgStaSsid) { cfgStaSsid = v; netChanged = true; }
+    }
+    if (r->hasParam("pass")) {
+      // Пустое поле — «не менять пароль»: страница не возвращает сохранённый.
+      const String v = r->getParam("pass")->value();
+      if (v.length() && v != cfgStaPass) { cfgStaPass = v; netChanged = true; }
+    }
     if (r->hasParam("freq")) {
       const long khz = r->getParam("freq")->value().toInt();
       if (khz >= 137000 && khz <= 525000) cfgFreqHz = (uint32_t)khz * 1000UL;
@@ -1839,9 +1850,14 @@ static void webBegin() {  server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) 
     prefs.putUInt("freq", cfgFreqHz);
     prefs.putString("ssid", cfgStaSsid);
     prefs.putString("pass", cfgStaPass);
-    if (r->hasParam("ssid") && cfgStaSsid.length()) {
-      WiFi.begin(cfgStaSsid.c_str(), cfgStaPass.c_str());
-      logLine("[NET] STA begin '%s'", cfgStaSsid.c_str());
+    if (netChanged) {
+      if (cfgStaSsid.length()) {
+        WiFi.begin(cfgStaSsid.c_str(), cfgStaPass.c_str());
+        logLine("[NET] STA begin '%s'", cfgStaSsid.c_str());
+      } else {
+        WiFi.disconnect(false);
+        logLine("[NET] STA disabled");
+      }
     }
     r->send(200, "application/json", "{\"ok\":true}");
   });
