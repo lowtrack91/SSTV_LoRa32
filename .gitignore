@@ -1,0 +1,15 @@
+# PlatformIO
+firmware/.pio/
+.pio/
+
+# Python venv и кеш
+tools/.venv-audio/
+__pycache__/
+*.pyc
+
+# Логи диагностики
+*.log
+*.log.*
+
+# Записи с радио (могут быть большими)
+media/captures/
